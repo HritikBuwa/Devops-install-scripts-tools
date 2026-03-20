@@ -1,0 +1,76 @@
+// =====================================================
+//  Jenkinsfile.sonarqube-scan
+//
+//  PURPOSE:
+//    Runs SonarQube code analysis on your project.
+//    Fails the pipeline if the quality gate fails.
+//
+//  WHAT TO CHANGE:
+//    See the CONFIGURE block at the top.
+//
+//  PREREQUISITE:
+//    - SonarQube installed (see 03-sonarqube folder)
+//    - SonarQube Scanner plugin installed in Jenkins
+//    - SonarQube server configured in Jenkins System settings
+// =====================================================
+
+// ── ⚙️  CONFIGURE (change these) ───────────────────
+def SONAR_SERVER_NAME = "SonarQube"         // ← CHANGE THIS to match the name
+                                            //   you set in Jenkins → System →
+                                            //   SonarQube Servers
+def PROJECT_KEY       = "my-project"       // ← CHANGE THIS — unique ID for your project
+                                            //   No spaces. e.g. "my-company-api"
+def PROJECT_NAME      = "My Project"       // ← CHANGE THIS — display name in SonarQube UI
+// ────────────────────────────────────────────────────
+
+pipeline {
+    agent any
+
+    stages {
+
+        stage('Checkout Code') {
+            steps {
+                echo "📥 Checking out source code..."
+                checkout scm
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            steps {
+                echo "🔍 Running SonarQube scan..."
+                withSonarQubeEnv("${SONAR_SERVER_NAME}") {
+                    sh """
+                        sonar-scanner \
+                          -Dsonar.projectKey=${PROJECT_KEY} \
+                          -Dsonar.projectName="${PROJECT_NAME}" \
+                          -Dsonar.sources=. \
+                          -Dsonar.exclusions=**/node_modules/**,**/.git/**
+                    """
+                }
+                echo "✅ Scan complete"
+            }
+        }
+
+        stage('Quality Gate Check') {
+            steps {
+                echo "🚦 Waiting for SonarQube Quality Gate result..."
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                    // abortPipeline: true  → pipeline FAILS if quality gate fails
+                    // abortPipeline: false → pipeline continues even if gate fails
+                }
+                echo "✅ Quality Gate PASSED"
+            }
+        }
+
+    }
+
+    post {
+        success {
+            echo "🎉 Code quality check PASSED"
+        }
+        failure {
+            echo "❌ Code quality check FAILED — Fix issues in SonarQube dashboard"
+        }
+    }
+}

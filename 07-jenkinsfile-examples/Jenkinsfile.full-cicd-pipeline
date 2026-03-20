@@ -1,0 +1,152 @@
+// =====================================================
+//  Jenkinsfile.full-cicd-pipeline
+//
+//  PURPOSE:
+//    Full CI/CD pipeline that:
+//      1. Checks out code
+//      2. Runs SonarQube analysis
+//      3. Builds Docker image
+//      4. Pushes to Docker Hub
+//      5. Deploys via ArgoCD
+//
+//  WHAT TO CHANGE:
+//    See the CONFIGURE block at the top.
+//    Search for all  ← CHANGE THIS  comments.
+// =====================================================
+
+// ── ⚙️  CONFIGURE (change all of these) ─────────────
+def SONAR_SERVER      = "SonarQube"               // ← CHANGE THIS — Jenkins SonarQube server name
+def SONAR_PROJECT_KEY = "my-project"              // ← CHANGE THIS — unique project key
+def SONAR_PROJECT_NAME= "My Project"              // ← CHANGE THIS — display name
+
+def DOCKER_HUB_USER   = "your-dockerhub-username" // ← CHANGE THIS
+def IMAGE_NAME        = "your-app-name"           // ← CHANGE THIS
+def DOCKER_CRED_ID    = "dockerhub-creds"         // ← CHANGE THIS — Jenkins credential ID
+
+def ARGOCD_SERVER     = "argocd.example.com"      // ← CHANGE THIS — your ArgoCD server address
+def ARGOCD_APP        = "my-app"                  // ← CHANGE THIS — your ArgoCD app name
+def ARGOCD_CRED_ID    = "argocd-token"            // ← CHANGE THIS — Jenkins credential ID
+// ────────────────────────────────────────────────────
+
+def IMAGE_TAG  = "${env.BUILD_NUMBER}"
+def FULL_IMAGE = "${DOCKER_HUB_USER}/${IMAGE_NAME}:${IMAGE_TAG}"
+
+pipeline {
+    agent any
+
+    stages {
+
+        // ── Stage 1: Checkout ──────────────────────
+        stage('Checkout') {
+            steps {
+                echo "📥 Checking out code..."
+                checkout scm
+                echo "✅ Branch: ${env.GIT_BRANCH ?: 'unknown'}"
+            }
+        }
+
+        // ── Stage 2: SonarQube ─────────────────────
+        stage('Code Quality (SonarQube)') {
+            steps {
+                echo "🔍 Running SonarQube analysis..."
+                withSonarQubeEnv("${SONAR_SERVER}") {
+                    sh """
+                        sonar-scanner \
+                          -Dsonar.projectKey=${SONAR_PROJECT_KEY} \
+                          -Dsonar.projectName="${SONAR_PROJECT_NAME}" \
+                          -Dsonar.sources=. \
+                          -Dsonar.exclusions=**/node_modules/**,**/.git/**
+                    """
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+                echo "✅ Quality Gate passed"
+            }
+        }
+
+        // ── Stage 3: Build Docker Image ────────────
+        stage('Build Image') {
+            steps {
+                echo "🔨 Building Docker image: ${FULL_IMAGE}"
+                sh "docker build -t ${FULL_IMAGE} ."
+                echo "✅ Image built"
+            }
+        }
+
+        // ── Stage 4: Push to Registry ──────────────
+        stage('Push Image') {
+            steps {
+                echo "📤 Pushing image to Docker Hub..."
+                withCredentials([usernamePassword(
+                    credentialsId: "${DOCKER_CRED_ID}",
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_PASS'
+                )]) {
+                    sh """
+                        echo \$DOCKER_PASS | docker login -u \$DOCKER_USER --password-stdin
+                        docker push ${FULL_IMAGE}
+                        docker logout
+                    """
+                }
+                echo "✅ Pushed: ${FULL_IMAGE}"
+            }
+        }
+
+        // ── Stage 5: Deploy via ArgoCD ─────────────
+        stage('Deploy (ArgoCD)') {
+            steps {
+                echo "🚀 Deploying via ArgoCD..."
+                withCredentials([string(
+                    credentialsId: "${ARGOCD_CRED_ID}",
+                    variable: 'ARGOCD_TOKEN'
+                )]) {
+                    sh """
+                        argocd login ${ARGOCD_SERVER} \
+                          --auth-token \$ARGOCD_TOKEN \
+                          --insecure
+
+                        argocd app set ${ARGOCD_APP} \
+                          --helm-set image.tag=${IMAGE_TAG}
+
+                        argocd app sync ${ARGOCD_APP} --force
+                        argocd app wait ${ARGOCD_APP} --health --timeout 180
+                    """
+                }
+                echo "✅ Deployed successfully: tag=${IMAGE_TAG}"
+            }
+        }
+
+        // ── Stage 6: Cleanup ───────────────────────
+        stage('Cleanup') {
+            steps {
+                sh "docker rmi ${FULL_IMAGE} || true"
+                echo "✅ Local image removed"
+            }
+        }
+
+    }
+
+    post {
+        success {
+            echo """
+            ╔════════════════════════════════════╗
+            ║  🎉  PIPELINE SUCCESS               ║
+            ║  Image : ${FULL_IMAGE}
+            ║  App   : ${ARGOCD_APP} deployed    ║
+            ╚════════════════════════════════════╝
+            """
+        }
+        failure {
+            echo "❌ PIPELINE FAILED — check the stage that went red above"
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

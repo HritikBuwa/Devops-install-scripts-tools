@@ -1,0 +1,86 @@
+// =====================================================
+//  Jenkinsfile.docker-build-push
+//
+//  PURPOSE:
+//    Builds a Docker image from your repo and pushes
+//    it to Docker Hub (or any Docker registry).
+//
+//  WHAT TO CHANGE:
+//    See the CONFIGURE block at the top.
+//
+//  HOW TO USE:
+//    1. Create a new Jenkins Pipeline job
+//    2. Set Definition = "Pipeline script from SCM"
+//    3. Point it to your Git repo
+//    4. Set Script Path = "Jenkinsfile.docker-build-push"
+//    5. Add the credential (see README)
+// =====================================================
+
+// ── ⚙️  CONFIGURE (change these) ───────────────────
+def DOCKER_HUB_USER  = "your-dockerhub-username"  // ← CHANGE THIS
+def IMAGE_NAME       = "your-app-name"             // ← CHANGE THIS
+def CREDENTIAL_ID    = "dockerhub-creds"           // ← CHANGE THIS to match
+                                                   //   the ID you set in Jenkins
+                                                   //   Credentials
+// ────────────────────────────────────────────────────
+
+def IMAGE_TAG        = "${env.BUILD_NUMBER}"       // Uses Jenkins build number as tag
+def FULL_IMAGE       = "${DOCKER_HUB_USER}/${IMAGE_NAME}:${IMAGE_TAG}"
+
+pipeline {
+    agent any
+
+    stages {
+
+        stage('Checkout Code') {
+            steps {
+                echo "📥 Checking out source code..."
+                checkout scm
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                echo "🔨 Building Docker image: ${FULL_IMAGE}"
+                sh "docker build -t ${FULL_IMAGE} ."
+                echo "✅ Image built"
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                echo "📤 Pushing to Docker Hub..."
+                withCredentials([usernamePassword(
+                    credentialsId: "${CREDENTIAL_ID}",
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_PASS'
+                )]) {
+                    sh """
+                        echo \$DOCKER_PASS | docker login -u \$DOCKER_USER --password-stdin
+                        docker push ${FULL_IMAGE}
+                        docker logout
+                    """
+                }
+                echo "✅ Image pushed: ${FULL_IMAGE}"
+            }
+        }
+
+        stage('Clean Up Local Image') {
+            steps {
+                echo "🧹 Removing local image to free space..."
+                sh "docker rmi ${FULL_IMAGE} || true"
+                echo "✅ Cleaned up"
+            }
+        }
+
+    }
+
+    post {
+        success {
+            echo "🎉 Pipeline SUCCESS — Image: ${FULL_IMAGE}"
+        }
+        failure {
+            echo "❌ Pipeline FAILED — Check the logs above"
+        }
+    }
+}
